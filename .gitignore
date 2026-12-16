@@ -27,6 +27,7 @@ htmlcov/
 
 # Logs & environment
 *.log
+*.db
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

@@ -1,20 +1,18 @@
 # CampusAI — Smart Campus Intelligence Platform
 
-A high-fidelity, responsive web application and backend intelligence platform built for real university environments. Built with **React**, **TypeScript**, **FastAPI**, **Tailwind CSS**, and **Google Vertex AI** integration.
+A cloud-ready smart-campus platform built for **Cloud Computing and Technology (24BECSE501)** using **React**, **TypeScript**, **FastAPI**, **SQLAlchemy (SQLite / Cloud SQL PostgreSQL)**, **Docker**, and **Google Cloud Run / Cloud Storage / Vertex AI**.
 
 ---
 
-## Key Features & Screen Implementations
+## Key Features & Screens
 
-- **Executive Dashboard**: Live schedule summary, classroom utilization rates, conflict alerts, pending maintenance, and estimated energy savings.
-- **Interactive Timetable**: Complete weekly and daily timetable for all 42 sections (`5CSE01` to `5CSE42`), distinguishing lectures, labs, electives, and breaks with slide-over inspection drawers.
-- **Ask CampusAI**: Evidence-grounded conversational assistant that answers queries about next classes, lab rooms, idle classrooms, and conflicts with cited worksheet rows.
-- **Classroom Utilization**: 87 tracked classrooms, scheduled utilization heatmaps, capacity filters, and clear labels for unmetered vs IoT-sensed spaces.
-- **Schedule Conflicts Review Queue**: Detection of 304 conflict items, 18 room double-bookings, 29 faculty overlaps, and 251 sheet discrepancies with reviewer resolution tools.
-- **Energy Insights**: Timetable-driven energy setback model calculating potential weekly savings (~$375/week, 2,680 kWh) with interactive calculation parameters.
-- **Maintenance Reporting**: Classroom fault ticket tracker with automated AI categorization suggestions and staff resolution logging.
-- **Timetable Import Wizard**: 7-stage guided Excel upload, sheet detection, diff comparison, and administrative sign-off wizard.
-- **Reports & Administration**: Department summaries, room audit reports, user directory, and immutable audit logs.
+- **Dashboard (`Campus at a glance`)**: Live cloud API latency indicator, dynamic room reallocations, open maintenance count, non-PE2 clash tracker, and busiest rooms ranking.
+- **Timetable (`Weekly schedule`)**: Interactive weekly and daily schedule across all 42 CSE sections (`5CSE01`–`5CSE42`) with **Courses & faculty** catalog, class provenance modal, and automatic edge-cached fallback.
+- **Room Finder (`Classroom utilisation`)**: 47-room grid across `Mon`–`Fri` and `P1`–`P7`, non-PE2 clash detection banner, and IAM-protected `Tick Occupied` clash reallocation synced to the cloud database.
+- **Energy Insights**: Idle room-hours (`667 hrs/wk`), `1668 kWh/wk` savings model, and least-used rooms auto-off policy list.
+- **Maintenance**: Cloud-persisted facility issue reporting form and status progression workflow (`Open` → `In progress` → `Fixed`).
+- **Ask CampusAI**: Evidence-grounded RAG assistant answering schedule, lab, room availability, and Cloud Computing architecture queries with cited worksheet provenance.
+- **Cloud Ops (`Cloud & Serverless Ops`)**: Live `/api/cloud/status` telemetry, serverless container elasticity vs. campus schedule load (scale-to-zero savings), Object Storage `.xlsx` workbook versioning with SHA-256 checksums, IAM RBAC guard, and Pub/Sub-style cloud event stream.
 
 ---
 
@@ -24,24 +22,25 @@ A high-fidelity, responsive web application and backend intelligence platform bu
 CampusAI/
 ├── backend/
 │   ├── app/
+│   │   ├── db/              # SQLAlchemy engine & relational models (SQLite / PostgreSQL)
 │   │   ├── ingestion/       # Excel parser (openpyxl / pandas)
-│   │   ├── services/        # Conflict, analytics, AI, maintenance services
-│   │   ├── api/             # API routes
-│   │   └── main.py          # FastAPI application
-│   ├── test_api.py          # Automated test suite
-│   ├── Dockerfile           # Backend container image
+│   │   ├── services/        # Cloud telemetry, conflict, analytics, AI & maintenance services
+│   │   └── main.py          # FastAPI application with IAM RBAC headers
+│   ├── test_api.py          # Automated pytest suite (11 tests)
+│   ├── Dockerfile           # Cloud Run container image (build from repo root)
 │   └── requirements.txt     # Python dependencies
 ├── frontend/
 │   ├── src/
-│   │   ├── components/      # Sidebar, Header, UI components
-│   │   ├── pages/           # All 9 core screens
-│   │   ├── services/        # API client
-│   │   └── types/           # Domain TypeScript definitions
-│   ├── Dockerfile           # Frontend container image
+│   │   ├── components/      # AppSidebar with IAM Role Switcher
+│   │   ├── data/            # Edge-cached timetable, room lookup & clash datasets
+│   │   ├── pages/           # Dashboard, Timetable, RoomFinder, Energy, Maintenance, AskAI, CloudOps
+│   │   ├── services/        # Typed API client with edge fallback
+│   │   └── types/           # TypeScript interfaces
+│   ├── Dockerfile           # Multi-stage Nginx SPA image
 │   └── package.json
-├── data/                    # Reconciled datasets & parsed outputs
-├── docs/                    # Complete architecture, API & deployment docs
-├── docker-compose.yml       # Unified container execution
+├── data/                    # Source Excel workbook & reconciled JSON artifacts
+├── docs/                    # Architecture, API, ingestion & Google Cloud deployment docs
+├── docker-compose.yml       # Unified multi-container execution
 └── README.md
 ```
 
@@ -49,26 +48,21 @@ CampusAI/
 
 ## Quickstart Guide (Windows PowerShell)
 
-### 1. Prerequisites
-- Python 3.10+
-- Node.js 18+ and npm
-
-### 2. Backend Setup & Run
-Open a PowerShell terminal:
+### 1. Backend Setup & Run
 ```powershell
-# Navigate to backend and install requirements
 cd "c:\Users\HP ZBOOK I7-9TH\OneDrive\Desktop\CampusAI"
 python -m pip install -r backend/requirements.txt
 
-# Run automated tests to verify ingestion and endpoints
+# Run automated tests (11 tests)
 python -m pytest backend/test_api.py -v
 
 # Start FastAPI server on port 8000
-python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
+cd backend
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
-API Documentation will be available at: `http://localhost:8000/docs`
+API docs: `http://localhost:8000/docs`
 
-### 3. Frontend Setup & Run
+### 2. Frontend Setup & Run
 Open a second PowerShell terminal:
 ```powershell
 cd "c:\Users\HP ZBOOK I7-9TH\OneDrive\Desktop\CampusAI\frontend"
@@ -79,14 +73,13 @@ Open `http://localhost:5173` in your browser.
 
 ---
 
-## Docker Deployment
+## Docker & Google Cloud Run Deployment
 ```powershell
 docker-compose up --build
 ```
-- Frontend: `http://localhost:3000`
-- Backend API: `http://localhost:8000`
-
----
-
-## Google Cloud Production Deployment
-Refer to [`docs/google-cloud-deployment.md`](docs/google-cloud-deployment.md) for step-by-step instructions for Google Cloud Run, Cloud Storage, and Vertex AI.
+- Deploy backend to Cloud Run from repo root:
+```powershell
+gcloud builds submit --tag gcr.io/<PROJECT_ID>/campus-ai-backend -f backend/Dockerfile .
+gcloud run deploy campus-ai-backend --image gcr.io/<PROJECT_ID>/campus-ai-backend --region us-central1 --allow-unauthenticated
+```
+See [`docs/google-cloud-deployment.md`](docs/google-cloud-deployment.md) for Cloud Storage, Cloud SQL, and Vertex AI setup.

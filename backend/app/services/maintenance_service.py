@@ -1,109 +1,121 @@
-import json
-import os
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 
-_MAINTENANCE_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "maintenance_tickets.json")
+from app.db.database import SessionLocal
+from app.db.models import MaintenanceTicketModel
+from app.services.cloud_service import init_cloud_database, log_cloud_event
 
-INITIAL_TICKETS = [
-    {
-        "id": "TICK-101",
-        "building": "Academic Block A",
-        "room": "A203",
-        "category": "AV & Projector",
-        "priority": "HIGH",
-        "status": "IN_PROGRESS",
-        "description": "HDMI ceiling projector displaying blue tint and intermittent flickering during lectures.",
-        "reported_by": "Prof. Vikram N R",
-        "assigned_to": "Karthik (AV Tech)",
-        "created_at": "2026-10-08T09:30:00",
-        "ai_suggested_category": "AV & Projector",
-        "resolution_notes": "Replacement HDMI transceivers ordered."
-    },
-    {
-        "id": "TICK-102",
-        "building": "Academic Block A",
-        "room": "A222",
-        "category": "HVAC / Air Conditioning",
-        "priority": "MEDIUM",
-        "status": "SUBMITTED",
-        "description": "Lab A222 AC unit 2 making clicking noise; temperature not regulating below 26C.",
-        "reported_by": "A Ranjini",
-        "assigned_to": "Unassigned",
-        "created_at": "2026-10-08T14:15:00",
-        "ai_suggested_category": "HVAC / Air Conditioning",
-        "resolution_notes": ""
-    },
-    {
-        "id": "TICK-103",
-        "building": "Academic Block A",
-        "room": "A405",
-        "category": "Electrical & Lighting",
-        "priority": "LOW",
-        "status": "RESOLVED",
-        "description": "Row 3 fluorescent tube lights unlit in Cloud Computing Lab.",
-        "reported_by": "Kavya M",
-        "assigned_to": "Suresh (Electrical)",
-        "created_at": "2026-10-06T11:00:00",
-        "ai_suggested_category": "Electrical & Lighting",
-        "resolution_notes": "Replaced with standard LED tube fixtures. Verified operation."
+
+def _to_dict(t: MaintenanceTicketModel) -> Dict[str, Any]:
+    return {
+        "id": t.id,
+        "building": t.building,
+        "room": t.room,
+        "category": t.category,
+        "priority": t.priority,
+        "status": t.status,
+        "description": t.description,
+        "reported_by": t.reported_by,
+        "assigned_to": t.assigned_to,
+        "created_at": t.created_at,
+        "updated_at": t.updated_at,
+        "ai_suggested_category": t.ai_suggested_category,
+        "resolution_notes": t.resolution_notes,
     }
-]
 
-def _ensure_file():
-    if not os.path.exists(_MAINTENANCE_FILE):
-        with open(_MAINTENANCE_FILE, "w", encoding="utf-8") as f:
-            json.dump(INITIAL_TICKETS, f, indent=2)
 
 def get_all_tickets() -> List[Dict[str, Any]]:
-    _ensure_file()
-    with open(_MAINTENANCE_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+    init_cloud_database()
+    db = SessionLocal()
+    try:
+        rows = db.query(MaintenanceTicketModel).order_by(MaintenanceTicketModel.created_at.desc()).all()
+        return [_to_dict(r) for r in rows]
+    finally:
+        db.close()
 
-def create_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
-    tickets = get_all_tickets()
-    new_id = f"TICK-{len(tickets) + 101}"
-    
-    # AI auto-classification helper
-    desc = data.get("description", "").lower()
-    cat = data.get("category")
-    if not cat:
-        if any(w in desc for w in ["projector", "screen", "mic", "speaker", "display", "hdmi"]):
-            cat = "AV & Projector"
-        elif any(w in desc for w in ["ac", "air condition", "cooling", "heat", "fan"]):
-            cat = "HVAC / Air Conditioning"
-        elif any(w in desc for w in ["light", "power", "socket", "switch", "wire"]):
-            cat = "Electrical & Lighting"
-        else:
-            cat = "Furniture / General"
 
-    new_ticket = {
-        "id": new_id,
-        "building": data.get("building", "Academic Block A"),
-        "room": data.get("room", "A203"),
-        "category": cat,
-        "priority": data.get("priority", "MEDIUM"),
-        "status": "SUBMITTED",
-        "description": data.get("description", ""),
-        "reported_by": data.get("reported_by", "Campus Staff"),
-        "assigned_to": data.get("assigned_to", "Unassigned"),
-        "created_at": datetime.now().isoformat(),
-        "ai_suggested_category": cat,
-        "resolution_notes": ""
-    }
-    tickets.insert(0, new_ticket)
-    with open(_MAINTENANCE_FILE, "w", encoding="utf-8") as f:
-        json.dump(tickets, f, indent=2)
-    return new_ticket
+def create_ticket(data: Dict[str, Any], actor_role: str = "Faculty") -> Dict[str, Any]:
+    init_cloud_database()
+    db = SessionLocal()
+    try:
+        count = db.query(MaintenanceTicketModel).count()
+        new_id = f"TICK-{101 + count}"
+        while db.query(MaintenanceTicketModel).filter_by(id=new_id).first():
+            count += 1
+            new_id = f"TICK-{101 + count}"
 
-def update_ticket(ticket_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    tickets = get_all_tickets()
-    for t in tickets:
-        if t["id"] == ticket_id:
-            for k, v in updates.items():
-                if v is not None:
-                    t[k] = v
-            with open(_MAINTENANCE_FILE, "w", encoding="utf-8") as f:
-                json.dump(tickets, f, indent=2)
-            return t
-    return None
+        desc = data.get("description", "").strip()
+        cat = data.get("category")
+        if not cat:
+            low = desc.lower()
+            if any(w in low for w in ["projector", "screen", "mic", "speaker", "display", "hdmi"]):
+                cat = "Projector"
+            elif any(w in low for w in ["ac", "air condition", "cooling", "heat", "fan"]):
+                cat = "AC / Fan"
+            elif any(w in low for w in ["light", "power", "socket", "switch", "wire"]):
+                cat = "Lights"
+            else:
+                cat = "Other"
+
+        now_iso = datetime.utcnow().isoformat()
+        ticket = MaintenanceTicketModel(
+            id=new_id,
+            building=data.get("building", "Academic Block A"),
+            room=data.get("room", "A202"),
+            category=cat,
+            priority=data.get("priority", "MEDIUM"),
+            status=data.get("status", "Open"),
+            description=desc or "—",
+            reported_by=data.get("reported_by", "Campus Staff"),
+            assigned_to=data.get("assigned_to", "Facilities Queue"),
+            created_at=now_iso,
+            updated_at=now_iso,
+            ai_suggested_category=cat,
+            resolution_notes="",
+        )
+        db.add(ticket)
+        db.commit()
+        db.refresh(ticket)
+
+        log_cloud_event(
+            event_type="MAINTENANCE_CREATED",
+            cloud_service="Cloud DB Sync",
+            actor_role=actor_role,
+            resource=f"{ticket.room} ({ticket.id})",
+            message=f"Reported {ticket.category} issue in room {ticket.room}.",
+        )
+        return _to_dict(ticket)
+    finally:
+        db.close()
+
+
+def update_ticket(
+    ticket_id: str,
+    updates: Dict[str, Any],
+    actor_role: str = "Facilities Staff",
+) -> Optional[Dict[str, Any]]:
+    init_cloud_database()
+    db = SessionLocal()
+    try:
+        ticket = db.query(MaintenanceTicketModel).filter_by(id=ticket_id).first()
+        if not ticket:
+            return None
+
+        old_status = ticket.status
+        for k, v in updates.items():
+            if v is not None and hasattr(ticket, k):
+                setattr(ticket, k, v)
+        ticket.updated_at = datetime.utcnow().isoformat()
+        db.commit()
+        db.refresh(ticket)
+
+        log_cloud_event(
+            event_type="MAINTENANCE_UPDATED",
+            cloud_service="Cloud DB Sync",
+            actor_role=actor_role,
+            resource=f"{ticket.room} ({ticket.id})",
+            message=f"Ticket {ticket.id} transitioned {old_status} -> {ticket.status}.",
+        )
+        return _to_dict(ticket)
+    finally:
+        db.close()

@@ -1,8 +1,10 @@
 import os
 import json
 import shutil
+from datetime import datetime
+from contextlib import asynccontextmanager
 from typing import List, Dict, Any, Optional
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -11,17 +13,43 @@ from app.services.conflict_service import detect_all_conflicts
 from app.services.analytics_service import calculate_campus_analytics
 from app.services.ai_assistant_service import query_timetable_assistant
 from app.services.maintenance_service import get_all_tickets, create_ticket, update_ticket
+from app.services.cloud_service import (
+    init_cloud_database,
+    get_cloud_telemetry,
+    get_cloud_events,
+    get_elasticity_simulation,
+    list_room_overrides,
+    occupy_room_slot,
+    release_room_slot,
+    get_versions_from_db,
+    compute_file_sha256,
+    log_cloud_event,
+    OBJECT_STORE_DIR,
+)
+from app.db.database import SessionLocal, get_db_dialect
+from app.db.models import TimetableVersionModel
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_cloud_database()
+    yield
+
 
 app = FastAPI(
     title="CampusAI — Smart Campus Intelligence Platform API",
-    description="Enterprise API powering academic timetable intelligence, conflict resolution, room utilization, energy optimization and facility maintenance.",
-    version="1.0.0"
+    description="Cloud-native FastAPI backend powering academic timetable intelligence, clash reallocation, serverless telemetry, and facility maintenance.",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
-# Enable CORS for frontend Vite dev server (5173) and any production domain
+# Allow configurable CORS origins for Vercel / Cloud Run deployments
+_cors_env = os.getenv("CORS_ORIGINS", "*")
+_allow_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] if _cors_env != "*" else ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allow_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -32,11 +60,22 @@ TIMETABLE_FILE = os.path.join(DATA_DIR, "all_parsed_timetable.json")
 CONFLICTS_FILE = os.path.join(DATA_DIR, "detected_conflicts.json")
 ANALYTICS_FILE = os.path.join(DATA_DIR, "campus_analytics.json")
 
+
+def enforce_role(role: Optional[str], allowed: List[str]):
+    """Server-side IAM role check when X-Campus-Role header is provided."""
+    if role and role not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=f"IAM Access Denied: Role '{role}' lacks permission. Required: {', '.join(allowed)}",
+        )
+
+
 def load_timetable_data() -> List[Dict[str, Any]]:
     if not os.path.exists(TIMETABLE_FILE):
         return []
     with open(TIMETABLE_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
+
 
 # Request Models
 class ChatRequest(BaseModel):
@@ -44,36 +83,68 @@ class ChatRequest(BaseModel):
     role: Optional[str] = "Student"
     section: Optional[str] = "5CSE01"
 
+
 class ConflictResolveRequest(BaseModel):
     reviewer: str
     resolution_note: str
-    action: str  # 'OVERRIDE_ACCEPT', 'REALLOCATE_ROOM', 'RESCHEDULE'
+    action: str
+
+
+class RoomOccupyRequest(BaseModel):
+    day: str
+    period: int
+    room: str
+    section: str
+    subject: str
+    note: Optional[str] = "Manually Occupied (Clash Relocated)"
+
 
 class MaintenanceCreateRequest(BaseModel):
-    building: str
+    building: Optional[str] = "Academic Block A"
     room: str
     category: str
-    priority: str
-    description: str
+    priority: Optional[str] = "MEDIUM"
+    description: Optional[str] = "—"
     reported_by: Optional[str] = "Campus Staff"
+
 
 class MaintenanceUpdateRequest(BaseModel):
     status: Optional[str] = None
     assigned_to: Optional[str] = None
     resolution_notes: Optional[str] = None
 
-# ----------------- Health -----------------
+
+# ----------------- Health & Cloud Telemetry -----------------
 @app.get("/api/health")
 def health_check():
+    init_cloud_database()
     data = load_timetable_data()
     return {
         "status": "HEALTHY",
         "service": "CampusAI Backend",
         "academic_term": "Academic Year 2026-2027, Semester V",
         "total_sections_loaded": len(data) // 2 if data else 0,
-        "database_mode": "SQLite / Local Reconciled Store",
-        "version": "1.0.0"
+        "database_mode": get_db_dialect(),
+        "region": os.getenv("GOOGLE_CLOUD_REGION", "us-central1"),
+        "version": "2.0.0",
     }
+
+
+@app.get("/api/cloud/status")
+def cloud_status():
+    init_cloud_database()
+    return get_cloud_telemetry()
+
+
+@app.get("/api/cloud/events")
+def cloud_events(limit: int = Query(25, ge=1, le=100)):
+    init_cloud_database()
+    return {"events": get_cloud_events(limit=limit)}
+
+
+@app.get("/api/cloud/elasticity")
+def cloud_elasticity():
+    return get_elasticity_simulation()
 
 # ----------------- Timetable Endpoints -----------------
 @app.get("/api/timetable/sections")
@@ -148,30 +219,10 @@ def get_section_weekly_grid(
 @app.get("/api/timetable/versions")
 @app.get("/api/admin/timetable/versions")
 def get_timetable_versions():
-    return [
-        {
-            "version_id": "v1.2-pub",
-            "name": "VERSION_17_SEPT_2026_PUBLISHED",
-            "sheet_source": "TIME TABLE",
-            "published_at": "2026-09-17T14:00:00",
-            "status": "PUBLISHED",
-            "is_current": True,
-            "total_sections": 42,
-            "description": "Authoritative Semester V timetable approved by Timetable Coordinator and Dean."
-        },
-        {
-            "version_id": "v1.0-draft",
-            "name": "VERSION_15_SEPT_2026",
-            "sheet_source": "TIME TABLE 15-09-2026",
-            "published_at": "2026-09-15T10:30:00",
-            "status": "SUPERSEDED",
-            "is_current": False,
-            "total_sections": 42,
-            "description": "Initial draft containing prior CTVA/elective slot allocations."
-        }
-    ]
+    init_cloud_database()
+    return get_versions_from_db()
 
-# ----------------- Rooms & Faculty -----------------
+# ----------------- Rooms, Overrides & Faculty -----------------
 @app.get("/api/rooms")
 def get_rooms():
     if os.path.exists(ANALYTICS_FILE):
@@ -179,6 +230,46 @@ def get_rooms():
             analytics = json.load(f)
             return analytics.get("rooms", [])
     return []
+
+
+@app.get("/api/rooms/overrides")
+def get_room_overrides():
+    init_cloud_database()
+    return {"overrides": list_room_overrides()}
+
+
+@app.post("/api/rooms/occupy")
+def occupy_room(
+    payload: RoomOccupyRequest,
+    x_campus_role: Optional[str] = Header(default=None),
+):
+    init_cloud_database()
+    enforce_role(x_campus_role, ["Faculty", "Facilities Staff", "Cloud Admin", "Department Administrator", "Super Administrator"])
+    actor = x_campus_role or "Faculty"
+    record = occupy_room_slot(
+        day=payload.day,
+        period=payload.period,
+        room=payload.room,
+        section=payload.section,
+        subject=payload.subject,
+        actor_role=actor,
+        note=payload.note or "Manually Occupied (Clash Relocated)",
+    )
+    return {"success": True, "override": record}
+
+
+@app.delete("/api/rooms/occupy")
+def release_room(
+    day: str = Query(...),
+    period: int = Query(...),
+    room: str = Query(...),
+    x_campus_role: Optional[str] = Header(default=None),
+):
+    init_cloud_database()
+    enforce_role(x_campus_role, ["Faculty", "Facilities Staff", "Cloud Admin", "Department Administrator", "Super Administrator"])
+    actor = x_campus_role or "Faculty"
+    released = release_room_slot(day=day, period=period, room=room, actor_role=actor)
+    return {"success": released, "room": room.upper(), "day": day.upper(), "period": period}
 
 @app.get("/api/faculty")
 def get_faculty_directory():
@@ -314,52 +405,120 @@ def chat_assistant(req: ChatRequest):
     )
     return response
 
-# ----------------- Timetable Import Wizard -----------------
+# ----------------- Timetable Import Wizard (Object Storage + Validation) -----------------
 @app.post("/api/admin/timetable/upload")
-async def upload_workbook(file: UploadFile = File(...)):
-    if not (file.filename.endswith(".xlsx") or file.filename.endswith(".xls")):
+async def upload_workbook(
+    file: UploadFile = File(...),
+    x_campus_role: Optional[str] = Header(default=None),
+):
+    init_cloud_database()
+    enforce_role(x_campus_role, ["Cloud Admin", "Department Administrator", "Super Administrator"])
+    safe_name = os.path.basename(file.filename or "workbook.xlsx")
+    if not (safe_name.endswith(".xlsx") or safe_name.endswith(".xls")):
         raise HTTPException(status_code=400, detail="Only .xlsx or .xls files supported")
-    
-    upload_path = os.path.join(DATA_DIR, f"uploaded_{file.filename}")
+
+    ver_tag = f"v1.{len(get_versions_from_db()) + 1}-draft"
+    obj_dir = os.path.join(OBJECT_STORE_DIR, ver_tag)
+    os.makedirs(obj_dir, exist_ok=True)
+    upload_path = os.path.join(obj_dir, safe_name)
     with open(upload_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
-    # Automatically parse and validate
+    checksum = compute_file_sha256(upload_path)
+    bucket = os.getenv("GCS_WORKBOOK_BUCKET", "campus-ai-workbooks-private")
+    storage_uri = f"gs://{bucket}/{ver_tag}/{safe_name}"
+
     parsed_blocks = parse_full_workbook(upload_path)
     conflicts_result = detect_all_conflicts(parsed_blocks)
-    
+
+    db = SessionLocal()
+    try:
+        db.add(TimetableVersionModel(
+            version_id=ver_tag,
+            name=f"UPLOAD_{safe_name}",
+            sheet_source="TIME TABLE",
+            storage_uri=storage_uri,
+            published_at=datetime.utcnow().isoformat(),
+            status="READY_FOR_REVIEW",
+            is_current=False,
+            total_sections=len(set(b["metadata"]["section"] for b in parsed_blocks)),
+            checksum_sha256=checksum,
+            description=f"Ingested {safe_name} into Cloud Object Store ({conflicts_result['summary']['total_conflicts']} issues flagged).",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    log_cloud_event(
+        event_type="WORKBOOK_UPLOADED",
+        cloud_service="Cloud Storage",
+        actor_role=x_campus_role or "Cloud Admin",
+        resource=storage_uri,
+        message=f"Uploaded & parsed {safe_name} (SHA-256: {checksum[:12]}...)",
+    )
+
     return {
-        "filename": file.filename,
+        "filename": safe_name,
+        "version_id": ver_tag,
+        "storage_uri": storage_uri,
+        "checksum_sha256": checksum,
         "size_bytes": os.path.getsize(upload_path),
         "detected_sections": len(set(b["metadata"]["section"] for b in parsed_blocks)),
         "detected_records": sum(len(b["entries"]) for b in parsed_blocks),
         "validation_issues_found": conflicts_result["summary"]["total_conflicts"],
         "critical_conflicts": conflicts_result["summary"]["by_severity"]["CRITICAL"],
-        "status": "READY_FOR_REVIEW"
+        "status": "READY_FOR_REVIEW",
     }
 
+
 @app.post("/api/admin/timetable/publish")
-def publish_validated_timetable(authorized_by: str = Form(...)):
-    # Moves the validated dataset to authoritative published state
+def publish_validated_timetable(
+    authorized_by: str = Form(...),
+    x_campus_role: Optional[str] = Header(default=None),
+):
+    init_cloud_database()
+    enforce_role(x_campus_role, ["Cloud Admin", "Department Administrator", "Super Administrator"])
+    log_cloud_event(
+        event_type="TIMETABLE_PUBLISHED",
+        cloud_service="Cloud Storage + DB",
+        actor_role=x_campus_role or authorized_by,
+        resource="v1.3-pub",
+        message=f"Published validated timetable authorized by {authorized_by}.",
+    )
     return {
         "status": "PUBLISHED",
         "published_version_id": "v1.3-pub",
         "authorized_by": authorized_by,
-        "message": "Validated timetable has been successfully published to campus production."
+        "message": "Validated timetable has been successfully published to campus production.",
     }
+
 
 # ----------------- Maintenance -----------------
 @app.get("/api/maintenance")
 def list_maintenance_tickets():
     return get_all_tickets()
 
+
 @app.post("/api/maintenance")
-def submit_maintenance_ticket(payload: MaintenanceCreateRequest):
-    return create_ticket(payload.model_dump())
+def submit_maintenance_ticket(
+    payload: MaintenanceCreateRequest,
+    x_campus_role: Optional[str] = Header(default=None),
+):
+    return create_ticket(payload.model_dump(), actor_role=x_campus_role or "Faculty")
+
 
 @app.patch("/api/maintenance/{ticket_id}")
-def patch_maintenance_ticket(ticket_id: str, payload: MaintenanceUpdateRequest):
-    updated = update_ticket(ticket_id, payload.model_dump(exclude_unset=True))
+def patch_maintenance_ticket(
+    ticket_id: str,
+    payload: MaintenanceUpdateRequest,
+    x_campus_role: Optional[str] = Header(default=None),
+):
+    enforce_role(x_campus_role, ["Facilities Staff", "Cloud Admin", "Faculty", "Department Administrator", "Super Administrator"])
+    updated = update_ticket(
+        ticket_id,
+        payload.model_dump(exclude_unset=True),
+        actor_role=x_campus_role or "Facilities Staff",
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="Ticket not found")
     return updated

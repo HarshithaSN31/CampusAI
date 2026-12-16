@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from "react";
-import { Search, ChevronDown, AlertTriangle, Check, ArrowRight, X, Sparkles } from "lucide-react";
+import { Search, ChevronDown, AlertTriangle, Check, ArrowRight, X, Sparkles, Cloud, Lock } from "lucide-react";
 import roomScheduleData from "../data/room_schedule.json";
 import clashesData from "../data/schedule_clashes.json";
+import { fetchRoomOverrides, occupyRoomOverride, releaseRoomOverride } from "../services/api";
 
 interface ManualOccupancy {
   room: string;
@@ -10,14 +11,18 @@ interface ManualOccupancy {
   note?: string;
 }
 
-export const RoomFinderView: React.FC = () => {
+interface RoomFinderViewProps {
+  userRole: string;
+}
+
+export const RoomFinderView: React.FC<RoomFinderViewProps> = ({ userRole }) => {
   const [selectedDay, setSelectedDay] = useState<string>("THUR");
-  const [selectedPeriod, setSelectedPeriod] = useState<number>(6); // Period 5 (2:15 - 3:10)
+  const [selectedPeriod, setSelectedPeriod] = useState<number>(6); // Excel Period 6 = P5 (2:15 - 3:10)
   const [freeOnly, setFreeOnly] = useState<boolean>(false);
   const [search, setSearch] = useState<string>("");
   const [currentTimeStr, setCurrentTimeStr] = useState<string>("");
+  const [cloudSynced, setCloudSynced] = useState<boolean>(false);
 
-  // User-ticked occupancies: keyed by `${day}_${period}_${room}`
   const [manualOccupancies, setManualOccupancies] = useState<Record<string, ManualOccupancy>>(() => {
     try {
       const saved = localStorage.getItem("campusai_manual_occupancies");
@@ -27,11 +32,27 @@ export const RoomFinderView: React.FC = () => {
     }
   });
 
-  // Modal / drawer state for occupying a room
   const [occupyingRoom, setOccupyingRoom] = useState<string | null>(null);
   const [occupySection, setOccupySection] = useState<string>("5CSE01");
   const [occupySubject, setOccupySubject] = useState<string>("Reallocated Session");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const canModifyRooms = userRole !== "Student";
+
+  useEffect(() => {
+    async function loadCloudOverrides() {
+      try {
+        const overrides = await fetchRoomOverrides();
+        if (overrides && Object.keys(overrides).length > 0) {
+          setManualOccupancies((prev) => ({ ...prev, ...overrides }));
+        }
+        setCloudSynced(true);
+      } catch {
+        setCloudSynced(false);
+      }
+    }
+    loadCloudOverrides();
+  }, []);
 
   useEffect(() => {
     try {
@@ -44,13 +65,13 @@ export const RoomFinderView: React.FC = () => {
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      const options: Intl.DateTimeFormatOptions = { 
-        weekday: 'short', 
-        hour: '2-digit', 
-        minute: '2-digit', 
-        hour12: true 
+      const options: Intl.DateTimeFormatOptions = {
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
       };
-      setCurrentTimeStr(now.toLocaleDateString('en-US', options));
+      setCurrentTimeStr(now.toLocaleDateString("en-US", options));
     };
     updateTime();
     const timer = setInterval(updateTime, 30000);
@@ -62,49 +83,46 @@ export const RoomFinderView: React.FC = () => {
     { id: "TUE", label: "Tue" },
     { id: "WED", label: "Wed" },
     { id: "THUR", label: "Thu" },
-    { id: "FRI", label: "Fri" }
+    { id: "FRI", label: "Fri" },
   ];
 
   const periods = [
-    { num: 1, label: "P1 · 9:00 – 10:00" },
-    { num: 2, label: "P2 · 10:00 – 11:00" },
-    { num: 3, label: "P3 · 11:15 – 12:15" },
-    { num: 4, label: "P4 · 12:15 – 1:15" },
-    { num: 6, label: "P5 · 2:15 – 3:10" },
-    { num: 7, label: "P6 · 3:10 – 4:05" },
-    { num: 8, label: "P7 · 4:05 – 5:00" },
+    { num: 1, short: "P1", label: "P1 · 9:00 – 10:00" },
+    { num: 2, short: "P2", label: "P2 · 10:00 – 11:00" },
+    { num: 3, short: "P3", label: "P3 · 11:15 – 12:15" },
+    { num: 4, short: "P4", label: "P4 · 12:15 – 1:15" },
+    { num: 6, short: "P5", label: "P5 · 2:15 – 3:10" },
+    { num: 7, short: "P6", label: "P6 · 3:10 – 4:05" },
+    { num: 8, short: "P7", label: "P7 · 4:05 – 5:00" },
   ];
 
-  // Exactly 47 primary classrooms as verified in university timetable
+  const activePeriodShort = periods.find((p) => p.num === selectedPeriod)?.short || `P${selectedPeriod}`;
+
   const roomList = [
-    "A202", "A203", "A209", "A210", "A212", 
-    "A219", "A222", "A225", "A301", "A303", 
-    "A304", "A308", "A310", "A312", "A319", 
-    "A321", "A322", "A325", "A401", "A403", 
+    "A202", "A203", "A209", "A210", "A212",
+    "A219", "A222", "A225", "A301", "A303",
+    "A304", "A308", "A310", "A312", "A319",
+    "A321", "A322", "A325", "A401", "A403",
     "A404", "A405", "A407", "A408", "A409",
     "A410", "A411", "A413", "A420", "A422",
     "A423", "A426", "A501", "A503", "A504",
     "A505", "A507", "A508", "A509", "A510",
     "A511", "A513", "A520", "A522", "A525",
-    "A526", "A622"
+    "A526", "A622",
   ];
 
-  // Check clashes for current day and period (excluding PE-2)
   const currentClashes = (clashesData as any[]).filter(
     (c) => c.day === selectedDay && c.period === selectedPeriod
   );
 
-  // Get occupancy status for a room
   const getOccupancy = (room: string) => {
     const key = `${selectedDay}_${selectedPeriod}_${room}`;
-    // Check manual user tick first
     if (manualOccupancies[key]) {
       return {
         ...manualOccupancies[key],
-        isManual: true
+        isManual: true,
       };
     }
-    // Fallback to timetable schedule
     return (roomScheduleData as any)[key] || null;
   };
 
@@ -118,10 +136,17 @@ export const RoomFinderView: React.FC = () => {
     return matchesSearch && matchesFree;
   });
 
-  // Handle clicking tick / occupy on an empty room
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 4000);
+  };
+
   const handleOpenOccupyModal = (room: string) => {
+    if (!canModifyRooms) {
+      showToast("IAM Policy: Switch role to Faculty or Cloud Admin to occupy rooms.");
+      return;
+    }
     setOccupyingRoom(room);
-    // If there's an active clash, prefill with one of the clashed sections
     if (currentClashes.length > 0) {
       const clashedSecs = currentClashes[0].sections.split(",");
       if (clashedSecs.length > 1) {
@@ -134,41 +159,75 @@ export const RoomFinderView: React.FC = () => {
     }
   };
 
-  const handleConfirmOccupy = () => {
+  const handleConfirmOccupy = async () => {
     if (!occupyingRoom) return;
     const key = `${selectedDay}_${selectedPeriod}_${occupyingRoom}`;
+    const entry: ManualOccupancy = {
+      room: occupyingRoom,
+      section: occupySection,
+      subject: occupySubject,
+      note: "Manually Occupied (Clash Relocated)",
+    };
+
+    try {
+      await occupyRoomOverride(
+        {
+          day: selectedDay,
+          period: selectedPeriod,
+          room: occupyingRoom,
+          section: occupySection,
+          subject: occupySubject,
+        },
+        userRole
+      );
+      setCloudSynced(true);
+      showToast(`✓ Room ${occupyingRoom} synced to Cloud DB as occupied by ${occupySection}!`);
+    } catch (err: any) {
+      if (err?.message?.includes("IAM")) {
+        showToast(err.message);
+        setOccupyingRoom(null);
+        return;
+      }
+      showToast(`✓ Room ${occupyingRoom} ticked as occupied by ${occupySection} (local state).`);
+    }
+
     setManualOccupancies((prev) => ({
       ...prev,
-      [key]: {
-        room: occupyingRoom,
-        section: occupySection,
-        subject: occupySubject,
-        note: "Manually Occupied (Clash Relocated)"
-      }
+      [key]: entry,
     }));
-    setToastMessage(`✓ Room ${occupyingRoom} ticked as occupied by ${occupySection}!`);
-    setTimeout(() => setToastMessage(null), 4000);
     setOccupyingRoom(null);
   };
 
-  const handleReleaseRoom = (room: string) => {
+  const handleReleaseRoom = async (room: string) => {
+    if (!canModifyRooms) {
+      showToast("IAM Policy: Switch role to Faculty or Cloud Admin to release rooms.");
+      return;
+    }
     const key = `${selectedDay}_${selectedPeriod}_${room}`;
+    try {
+      await releaseRoomOverride(selectedDay, selectedPeriod, room, userRole);
+    } catch {
+      // Offline optimistic update
+    }
     setManualOccupancies((prev) => {
       const updated = { ...prev };
       delete updated[key];
       return updated;
     });
-    setToastMessage(`Room ${room} released back to Available.`);
-    setTimeout(() => setToastMessage(null), 3000);
+    showToast(`Room ${room} released back to Available.`);
   };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      {/* Top Header Row with Time pill */}
-      <div className="flex items-start justify-between">
+      {/* Top Header Row */}
+      <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="text-[11px] font-bold tracking-wider text-cyan-400 uppercase">
-            CLASSROOM UTILISATION
+          <div className="text-[11px] font-bold tracking-wider text-cyan-400 uppercase flex items-center gap-2">
+            <span>CLASSROOM UTILISATION</span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#0c1a28] border border-[#1d3954] text-cyan-300 normal-case">
+              <Cloud size={10} />
+              {cloudSynced ? "Cloud DB Synced" : "Edge State"}
+            </span>
           </div>
           <h1 className="text-3xl font-extrabold text-white tracking-tight mt-1">
             Room finder
@@ -178,16 +237,14 @@ export const RoomFinderView: React.FC = () => {
           </p>
         </div>
 
-        {/* Live time indicator */}
         <div className="px-3 py-1 rounded-full bg-[#121c29] border border-[#1d2d42] text-[11px] font-medium text-slate-300">
-          {currentTimeStr || "Fri, 01:25 pm"}
+          {currentTimeStr || "Fri, 01:22 pm"}
         </div>
       </div>
 
       {/* Filter & Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-2xl bg-[#0a111a] border border-[#162335]">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Day Pills */}
           <div className="flex items-center gap-1 bg-[#060b12] p-1 rounded-xl border border-[#162335]">
             {days.map((d) => (
               <button
@@ -204,7 +261,6 @@ export const RoomFinderView: React.FC = () => {
             ))}
           </div>
 
-          {/* Period Dropdown */}
           <div className="relative">
             <select
               value={selectedPeriod}
@@ -220,7 +276,6 @@ export const RoomFinderView: React.FC = () => {
             <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           </div>
 
-          {/* Free only Checkbox */}
           <label className="flex items-center gap-2 text-xs text-slate-300 font-medium cursor-pointer ml-1 select-none">
             <input
               type="checkbox"
@@ -232,7 +287,6 @@ export const RoomFinderView: React.FC = () => {
           </label>
         </div>
 
-        {/* Search Room */}
         <div className="relative min-w-[200px]">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
@@ -245,7 +299,7 @@ export const RoomFinderView: React.FC = () => {
         </div>
       </div>
 
-      {/* CLASH ALERT & REALLOCATION BANNER (Excluding PE-2 Elective) */}
+      {/* Clash Alert Banner */}
       {currentClashes.length > 0 && (
         <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-950/40 to-slate-900/60 border border-amber-700/60 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -260,9 +314,7 @@ export const RoomFinderView: React.FC = () => {
                     {currentClashes.length} Clash{currentClashes.length > 1 ? "es" : ""}
                   </span>
                 </h3>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  {currentClashes[0].description}
-                </p>
+                <p className="text-xs text-slate-300 mt-0.5">{currentClashes[0].description}</p>
               </div>
             </div>
 
@@ -274,7 +326,6 @@ export const RoomFinderView: React.FC = () => {
             )}
           </div>
 
-          {/* Quick Relocation Options */}
           {freeCount > 0 && (
             <div className="pt-2 border-t border-amber-800/30 flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-400 font-medium">Click to Occupy Free Room:</span>
@@ -284,6 +335,7 @@ export const RoomFinderView: React.FC = () => {
                   onClick={() => handleOpenOccupyModal(freeRoom)}
                   className="px-2.5 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-700/60 text-emerald-300 text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
                 >
+                  {!canModifyRooms && <Lock size={11} className="text-amber-400" />}
                   <span>Occupy {freeRoom}</span>
                   <ArrowRight size={12} />
                 </button>
@@ -293,7 +345,7 @@ export const RoomFinderView: React.FC = () => {
         </div>
       )}
 
-      {/* Room Grid (5 Columns matching screenshot) */}
+      {/* Room Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
         {filteredRooms.map((room) => {
           const occ = getOccupancy(room);
@@ -311,39 +363,31 @@ export const RoomFinderView: React.FC = () => {
                     : "bg-[#0c131f] border-[#182638] hover:border-slate-700"
               }`}
             >
-              {/* Header: Room Name + Status Dot / Action */}
               <div className="flex items-center justify-between">
                 <span className="font-extrabold text-base text-white font-mono tracking-tight">
                   {room}
                 </span>
-
-                <div className="flex items-center gap-1.5">
-                  {/* Status dot */}
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full ${
-                      isFree
-                        ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
-                        : isManualOcc
-                          ? "bg-cyan-400 shadow-[0_0_8px_rgba(6,182,212,0.6)]"
-                          : "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]"
-                    }`}
-                  ></span>
-                </div>
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    isFree
+                      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
+                      : isManualOcc
+                        ? "bg-cyan-400 shadow-[0_0_8px_rgba(6,182,212,0.6)]"
+                        : "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]"
+                  }`}
+                ></span>
               </div>
 
-              {/* Status Content */}
               <div className="mt-2 text-xs">
                 {isFree ? (
                   <div className="flex items-center justify-between gap-1">
-                    <span className="font-semibold text-emerald-400 text-xs">
-                      Available
-                    </span>
-                    {/* Tick box to occupy */}
+                    <span className="font-semibold text-emerald-400 text-xs">Available</span>
                     <button
                       onClick={() => handleOpenOccupyModal(room)}
                       className="px-2 py-0.5 rounded-md bg-[#132d2b] hover:bg-[#1a403d] border border-emerald-600/50 text-[10px] font-bold text-emerald-300 transition-all flex items-center gap-1 cursor-pointer"
-                      title="Tick to occupy this empty classroom"
+                      title={canModifyRooms ? "Tick to occupy this empty classroom" : "Requires Faculty/Admin role"}
                     >
+                      {!canModifyRooms && <Lock size={9} />}
                       <span>Tick Occupied</span>
                     </button>
                   </div>
@@ -354,7 +398,6 @@ export const RoomFinderView: React.FC = () => {
                       <span className="mx-1 text-slate-500">·</span>
                       <span className="font-mono text-white font-bold">{occ.section}</span>
                     </div>
-                    {/* Release button */}
                     <button
                       onClick={() => handleReleaseRoom(room)}
                       className="text-[10px] text-slate-400 hover:text-rose-400 px-1 py-0.5 rounded hover:bg-slate-800"
@@ -372,7 +415,6 @@ export const RoomFinderView: React.FC = () => {
                 )}
               </div>
 
-              {/* Bottom footer tag */}
               <div className="pt-2 text-[10px] text-slate-500 flex items-center justify-between">
                 {isFree ? (
                   <span className="text-emerald-500/80 font-semibold">Ready to book</span>
@@ -381,7 +423,9 @@ export const RoomFinderView: React.FC = () => {
                     <Check size={11} strokeWidth={3} /> Reallocated
                   </span>
                 ) : (
-                  <span className="font-mono text-slate-500">{selectedDay} · P{selectedPeriod}</span>
+                  <span className="font-mono text-slate-500">
+                    {selectedDay} · {activePeriodShort}
+                  </span>
                 )}
               </div>
             </div>
@@ -389,60 +433,50 @@ export const RoomFinderView: React.FC = () => {
         })}
       </div>
 
-      {/* MODAL: Tick to Occupy Empty Room */}
+      {/* Occupy Modal */}
       {occupyingRoom && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-md p-6 rounded-2xl bg-[#0c1420] border border-[#1c2e44] shadow-2xl space-y-4 animate-in zoom-in-95 duration-150">
+          <div className="w-full max-w-md p-6 rounded-2xl bg-[#0c1420] border border-[#1c2e44] shadow-2xl space-y-4">
             <div className="flex items-start justify-between border-b border-[#1c2e44] pb-3">
               <div>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 font-mono font-bold">
                   EMPTY CLASSROOM
                 </span>
-                <h3 className="text-xl font-bold text-white mt-1">
-                  Occupy Room {occupyingRoom}
-                </h3>
+                <h3 className="text-xl font-bold text-white mt-1">Occupy Room {occupyingRoom}</h3>
                 <p className="text-xs text-slate-400">
-                  {selectedDay} • Period {selectedPeriod}
+                  {selectedDay} · {activePeriodShort}
                 </p>
               </div>
-              <button
-                onClick={() => setOccupyingRoom(null)}
-                className="text-slate-400 hover:text-white p-1"
-              >
+              <button onClick={() => setOccupyingRoom(null)} className="text-slate-400 hover:text-white p-1">
                 <X size={18} />
               </button>
             </div>
 
             <div className="space-y-3.5 text-xs">
               <div>
-                <label className="text-slate-400 font-semibold block mb-1">
-                  Section / Class to Occupy:
-                </label>
+                <label className="text-slate-400 font-semibold block mb-1">Section / Class to Occupy:</label>
                 <input
                   type="text"
                   value={occupySection}
                   onChange={(e) => setOccupySection(e.target.value)}
-                  placeholder="e.g. 5CSE01"
                   className="w-full bg-[#09101a] border border-[#1e2f46] text-white text-xs px-3 py-2 rounded-xl focus:outline-none focus:border-cyan-500 font-mono font-bold"
                 />
               </div>
 
               <div>
-                <label className="text-slate-400 font-semibold block mb-1">
-                  Subject / Session:
-                </label>
+                <label className="text-slate-400 font-semibold block mb-1">Subject / Session:</label>
                 <input
                   type="text"
                   value={occupySubject}
                   onChange={(e) => setOccupySubject(e.target.value)}
-                  placeholder="e.g. Machine Learning Lab / Relocated Lecture"
                   className="w-full bg-[#09101a] border border-[#1e2f46] text-white text-xs px-3 py-2 rounded-xl focus:outline-none focus:border-cyan-500"
                 />
               </div>
 
               {currentClashes.length > 0 && (
                 <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-800/40 text-[11px] text-amber-300">
-                  ⚡ <strong>Clash Relocation Note:</strong> Room {currentClashes[0].room} is clashed in this period. Occupying {occupyingRoom} resolves the collision for {occupySection}.
+                  ⚡ <strong>Clash Relocation:</strong> Room {currentClashes[0].room} is clashed in this period. Occupying{" "}
+                  {occupyingRoom} resolves the collision for {occupySection}.
                 </div>
               )}
             </div>
@@ -468,9 +502,8 @@ export const RoomFinderView: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-8 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-black/90 border border-slate-700 text-white text-xs font-medium shadow-2xl animate-in slide-in-from-bottom-3 duration-200">
+        <div className="fixed bottom-6 right-8 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-black/90 border border-slate-700 text-white text-xs font-medium shadow-2xl">
           <div className="w-4 h-4 rounded-full bg-emerald-400 text-black flex items-center justify-center font-bold">
             <Check size={11} strokeWidth={3} />
           </div>

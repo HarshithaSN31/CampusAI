@@ -229,9 +229,36 @@ def query_timetable_assistant(user_prompt: str, current_role: str = "Student", u
             ]
         }
 
+    # Intent 7: Cloud Computing / Serverless Architecture Queries
+    if any(k in prompt_lower for k in ["cloud", "serverless", "docker", "database", "storage", "scaling", "elastic", "iam"]):
+        from app.services.cloud_service import get_cloud_telemetry, get_elasticity_simulation
+        telemetry = get_cloud_telemetry()
+        elasticity = get_elasticity_simulation()
+        arch = telemetry["architecture"]
+        answer = (
+            f"### CampusAI Cloud Computing Architecture\n\n"
+            f"• **Compute Tier (CaaS / Serverless)**: {arch['compute_tier']} in `{telemetry['region']}`\n"
+            f"• **Database Tier (DBaaS)**: {arch['database_tier']}\n"
+            f"• **Object Storage**: {arch['storage_tier']}\n"
+            f"• **AI Tier (PaaS)**: {arch['ai_tier']}\n"
+            f"• **Serverless Elasticity**: Campus classes run ~{elasticity['serverless_active_hours_per_week']}h/week vs {elasticity['always_on_vm_hours_per_week']}h/week for an always-on VM, saving **{elasticity['idle_compute_saved_percent']}% idle compute** via scale-to-zero."
+        )
+        return {
+            "answer": answer,
+            "sources": [{"service": telemetry["service_name"], "revision": telemetry["revision"], "region": telemetry["region"]}],
+            "data_version": "Live Cloud Telemetry + 17-Sept-2026 Schedule",
+            "uncertainty": "Elasticity replica counts reflect modeled campus peak teaching windows.",
+            "warnings": [],
+            "suggested_followups": [
+                "Are there any schedule conflicts?",
+                "Which classrooms are idle at 2 PM?",
+                "Summarize campus utilization this week"
+            ]
+        }
+
     # Default / General Question
     return {
-        "answer": f"I am **CampusAI**, your Smart Campus Intelligence Assistant. I am grounded in the official **Semester V (2026–2027)** timetable dataset for CSE sections 5CSE01 through 5CSE42.\n\nYou can ask me:\n• *'What is my next class for 5CSE01?'*\n• *'Show Friday timetable for 5CSE04'*\n• *'Where is my Machine Learning Lab?'*\n• *'Which classrooms have no scheduled class at 2 PM on Wednesday?'*\n• *'Are there any schedule conflicts on Friday?'*\n• *'Summarize campus classroom utilization this week'*",
+        "answer": f"I am **CampusAI**, your Smart Campus Intelligence Assistant. I am grounded in the official **Semester V (2026–2027)** timetable dataset for CSE sections 5CSE01 through 5CSE42.\n\nYou can ask me:\n• *'What is my next class for 5CSE01?'*\n• *'Show Friday timetable for 5CSE04'*\n• *'Where is my Machine Learning Lab?'*\n• *'Which classrooms have no scheduled class at 2 PM on Wednesday?'*\n• *'Are there any schedule conflicts on Friday?'*\n• *'Explain the Cloud Computing architecture of CampusAI'*",
         "sources": [{"dataset": "School of Engineering & Technology CSE Timetables"}],
         "data_version": "17-Sept-2026 (Authoritative Published)",
         "uncertainty": "CampusAI only provides facts grounded in verified timetable records.",
@@ -240,6 +267,6 @@ def query_timetable_assistant(user_prompt: str, current_role: str = "Student", u
             "What is my next class?",
             "Show Friday timetable",
             "Which classrooms are idle at 2 PM?",
-            "Show schedule conflicts"
+            "Explain the Cloud Computing architecture"
         ]
     }
